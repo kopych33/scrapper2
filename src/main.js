@@ -5,7 +5,7 @@ try { process.loadEnvFile('.env'); } catch {}
 const { CHAT_ID, BOT_API } = process.env;
 const POLL_SECONDS = Number(process.env.POLL_SECONDS) || 0; // 0 = run once (GitHub Actions), >0 = keep polling
 const DB_FILE = 'db.json';
-const DB_MAX = 2000; // API only returns the latest 30, so old IDs are useless
+const KEEP_DAYS = 7; // forget IDs that haven't shown up in the results for this long (ad is gone)
 
 const API_URL = 'https://www.marktplaats.nl/lrp/api/search?' + new URLSearchParams({
     'attributeRanges[]': 'PriceCents:null:0',
@@ -19,20 +19,17 @@ const API_URL = 'https://www.marktplaats.nl/lrp/api/search?' + new URLSearchPara
     viewOptions: 'list-view',
 });
 
-const JUNK_TITLE = /\b(gezocht|gevraagd|wanted|zoek|ophalen .*bij u thuis|opkoper|inkoop|developer|diensten|reparatie|webdesign)\b/i;
-
-// Only real giveaways: priceType FREE ("Gratis"), not "Bieden vanaf €0", wanted ads, paid placements or business sellers.
-const isWanted = (l) =>
-    l.priceInfo?.priceType === 'FREE' &&
-    !JUNK_TITLE.test(l.title || '') &&
-    (l.priorityProduct || 'NONE') === 'NONE' &&
-    !l.sellerInformation?.showWebsiteUrl;
-
+// db.json = { itemId: lastSeenTimestamp }. Old format (plain array) is dropped: those ads are long gone.
 const loadDb = () => {
-    if (!existsSync(DB_FILE)) return [];
-    return JSON.parse(readFileSync(DB_FILE, 'utf8')).filter((id) => /^m\d+$/.test(id));
+    if (!existsSync(DB_FILE)) return null;
+    const data = JSON.parse(readFileSync(DB_FILE, 'utf8'));
+    return Array.isArray(data) ? null : data;
 };
-const saveDb = (ids) => writeFileSync(DB_FILE, JSON.stringify(ids.slice(-DB_MAX), null, 2) + '\n');
+const saveDb = (db) => {
+    const cutoff = Date.now() - KEEP_DAYS * 864e5;
+    for (const id in db) if (db[id] < cutoff) delete db[id];
+    writeFileSync(DB_FILE, JSON.stringify(db, null, 2) + '\n');
+};
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -40,7 +37,8 @@ async function sendTelegram(l) {
     const url = `https://www.marktplaats.nl${l.vipUrl}`;
     const where = [l.location?.cityName, l.location?.distanceMeters != null && `${(l.location.distanceMeters / 1000).toFixed(0)} km`]
         .filter(Boolean).join(', ');
-    const text = `🆓 <b>${esc(l.title)}</b>\n📍 ${esc(where)}\n${url}`;
+    const type = l.priceInfo?.priceType === 'FREE' ? 'Gratis' : 'Bieden';
+    const text = `🆓 <b>${esc(l.title)}</b> (${type})\n📍 ${esc(where)}\n${url}`;
     const res = await fetch(`https://api.telegram.org/bot${BOT_API}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -55,22 +53,22 @@ async function check() {
     if (!res.ok) throw new Error(`Marktplaats HTTP ${res.status}`);
     const { listings = [] } = await res.json();
 
-    const ids = loadDb();
-    const seen = new Set(ids);
-    const firstRun = ids.length === 0;
+    const loaded = loadDb();
+    const firstRun = !loaded;
+    const db = loaded || {};
+    const now = Date.now();
 
     // Oldest first, so Telegram shows them in posting order
     for (const l of listings.reverse()) {
-        if (seen.has(l.itemId)) continue;
-        if (!firstRun && isWanted(l)) {
-            await sendTelegram(l); // throws -> not marked as seen -> retried next run
+        if (!(l.itemId in db) && !firstRun) {
+            await sendTelegram(l); // throws -> not saved -> retried next run
             console.log(`Sent ${l.itemId} ${l.title}`);
         }
-        seen.add(l.itemId);
-        ids.push(l.itemId);
+        db[l.itemId] = now;
+        saveDb(db);
     }
-    saveDb(ids);
-    if (firstRun) console.log(`Empty db: seeded ${ids.length} existing listings without sending`);
+    saveDb(db);
+    if (firstRun) console.log(`New/old-format db: seeded ${listings.length} existing listings without sending`);
 }
 
 (async () => {
