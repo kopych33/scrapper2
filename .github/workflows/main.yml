@@ -2,25 +2,38 @@ name: Run Task
 on:
   workflow_dispatch:
   schedule:
-    - cron: "*/30 * * * *" # GitHub delays this by hours in practice; use POLL_SECONDS on a server for fast alerts
+    - cron: "17 * * * *" # backup only: restarts the chain if it ever breaks
 
+# Only one poller at a time; a backup cron run just waits in line
 concurrency: scraper
 
 jobs:
   run:
     runs-on: ubuntu-latest
+    timeout-minutes: 355
     permissions:
-      contents: write
+      contents: write # commit db.json
+      actions: write  # start the next run
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      # Poll every ~60s for 5h30m (jobs are killed at 6h)
       - run: node src/main.js
         env:
           CHAT_ID: ${{ secrets.CHAT_ID }}
           BOT_API: ${{ secrets.BOT_API }}
+          POLL_SECONDS: 60
+          MAX_MINUTES: 330
+
       - uses: stefanzweifel/git-auto-commit-action@v5
         with:
           commit_message: Update db.json
           file_pattern: db.json
+
+      # Hand off to a fresh run (workflow_dispatch is allowed to trigger from GITHUB_TOKEN)
+      - run: gh workflow run main.yml --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}

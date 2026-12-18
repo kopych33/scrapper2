@@ -4,6 +4,7 @@ try { process.loadEnvFile('.env'); } catch {}
 
 const { CHAT_ID, BOT_API } = process.env;
 const POLL_SECONDS = Number(process.env.POLL_SECONDS) || 0; // 0 = run once (GitHub Actions), >0 = keep polling
+const MAX_MINUTES = Number(process.env.MAX_MINUTES) || Infinity; // stop polling after this (GitHub jobs die at 6h)
 const DB_FILE = 'db.json';
 const KEEP_DAYS = 7; // forget IDs that haven't shown up in the results for this long (ad is gone)
 
@@ -78,7 +79,8 @@ async function check() {
     }
     if (!POLL_SECONDS) return check();
     console.log(`Polling every ~${POLL_SECONDS}s`);
-    for (;;) {
+    const stopAt = Date.now() + MAX_MINUTES * 60e3;
+    while (Date.now() < stopAt) {
         try { await check(); } catch (e) { console.error(new Date().toISOString(), e.message); }
         // +-20% jitter so requests don't look robotic
         await new Promise((r) => setTimeout(r, POLL_SECONDS * 1000 * (0.8 + Math.random() * 0.4)));
