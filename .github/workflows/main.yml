@@ -2,28 +2,25 @@ name: Run Task
 on:
   workflow_dispatch:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "*/30 * * * *" # GitHub delays this by hours in practice; use POLL_SECONDS on a server for fast alerts
+
+concurrency: scraper
 
 jobs:
-  build-and-deploy:
+  run:
     runs-on: ubuntu-latest
-
+    permissions:
+      contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v2.4.0
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          ref: ${{ github.head_ref }}
-
-      - name: Running
-        run: |
-          npm cache clean --force
-          npm install
-          npm run task
+          node-version: 22
+      - run: node src/main.js
         env:
           CHAT_ID: ${{ secrets.CHAT_ID }}
           BOT_API: ${{ secrets.BOT_API }}
-
-      - uses: stefanzweifel/git-auto-commit-action@v4
+      - uses: stefanzweifel/git-auto-commit-action@v5
         with:
-          commit_message: Update db.json with new listing IDs
-          branch: main
+          commit_message: Update db.json
+          file_pattern: db.json
